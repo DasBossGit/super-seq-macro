@@ -476,7 +476,7 @@ fn rewrite_script(script: TokenStream) -> SciptType {
         }
         i += 1;
     }
-    dbg!(output)
+    output
 }
 
 fn repeat(var: &Ident, list: &[String], body: &TokenStream) -> TokenStream {
