@@ -339,3 +339,18 @@ fn teststestrsc79fa85373d34e82ab205a4b15f68764() {
         }
     }
 }
+
+struct Foo {
+    bar: i32,
+    baz: [&'static str; 2],
+}
+
+#[test]
+#[allow(unused)]
+fn teststestrscd12bd54324b48268c8744bff373c79b() {
+    seq! {
+        N in expr[Foo { bar: 0, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}] {
+            let foo = N;
+        }
+    }
+}

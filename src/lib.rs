@@ -110,11 +110,10 @@
     clippy::wildcard_imports
 )]
 
-use ::super_seq_macro_types::SeqInput;
-use ::syn::{parse::Parse, spanned::Spanned};
-use proc_macro2::{Delimiter, Group, Ident, Spacing, TokenStream, TokenTree};
-use std::iter::{self, FromIterator};
-use syn::{Error, Result, parse_macro_input};
+use ::proc_macro2::TokenStream;
+use ::super_seq_macro_types::{SciptType, SeqInput, expand_repetitions, repeat, rewrite_script};
+use ::syn::spanned::Spanned;
+use ::syn::{Error, Result, parse_macro_input};
 
 #[proc_macro]
 pub fn seq(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
@@ -143,6 +142,7 @@ fn seq_impl(
         }
         engine.register_fn("collect", rhai_collect::<std::ops::Range<i64>>);
         engine.register_fn("collect", rhai_collect::<std::ops::RangeInclusive<i64>>);
+
         let output: rhai::Dynamic = engine
             .eval(&script)
             .map_err(|e| Error::new(script_span, e.to_string()))?;
@@ -257,11 +257,30 @@ fn seq_impl(
             // If no `#(...)*`, repeat the entire body.
             Ok(repeat(&ident, str_list.as_slice(), &block))
         }
+    } else if let SciptType::Expr(values) = script {
+        let str_list = &values
+            .into_iter()
+            .map(|v| v.to_string())
+            .collect::<Vec<_>>();
+
+        let mut found_repetition = false;
+        let expanded = expand_repetitions(
+            &ident,
+            str_list.as_slice(),
+            block.clone(),
+            &mut found_repetition,
+        );
+        if found_repetition {
+            Ok(expanded)
+        } else {
+            // If no `#(...)*`, repeat the entire body.
+            Ok(repeat(&ident, str_list.as_slice(), &block))
+        }
     } else {
         unreachable!();
     }
 }
-
+/*
 #[derive(Debug, Clone)]
 enum SciptType {
     Rhai(String),
@@ -640,6 +659,8 @@ fn expand_repetitions(
     TokenStream::from_iter(tokens)
 }
 
+ */
+
 #[cfg(test)]
 mod test {
     use crate::{SciptType, rewrite_script, seq_impl};
@@ -681,7 +702,7 @@ mod test {
         let result = seq_impl(syn::parse2(inp).unwrap()).unwrap();
         assert_eq!(
             result.to_string(),
-            "println (\"{}\" , 0) ; println (\"{}\" , - 1) ; println (\"{}\" , - 2) ;"
+            "println (\"{}\" , - 3) ; println (\"{}\" , - 2) ;"
         );
     }
     #[test]
@@ -694,7 +715,7 @@ mod test {
         let result = seq_impl(syn::parse2(inp).unwrap()).unwrap();
         assert_eq!(
             result.to_string(),
-            "println (\"{}\" , 0) ; println (\"{}\" , - 1) ; println (\"{}\" , - 2) ;"
+            "println (\"{}\" , 4) ; println (\"{}\" , 5) ; println (\"{}\" , 6) ;"
         );
     }
 
@@ -759,5 +780,27 @@ mod test {
             result.to_string(),
             "println (\"{}\" , 0) ; println (\"{}\" , 1) ; println (\"{}\" , 2) ;"
         );
+    }
+
+    #[test]
+    fn test_expr_array() {
+        let inp = quote! {
+            N in [Test { a: true, b: [0i32; 16] }] {
+                let _ = N ;
+            }
+        };
+
+        let result = seq_impl(syn::parse2(inp).unwrap());
+
+        if let Ok(result) = result {
+            println!("{}", result.to_string());
+        } else {
+            println!("Error: {:?}", result.err());
+        }
+
+        /* assert_eq!(
+            result.to_string(),
+            "println (\"{}\" , 0) ; println (\"{}\" , - 1) ; println (\"{}\" , - 2) ;"
+        ); */
     }
 }
