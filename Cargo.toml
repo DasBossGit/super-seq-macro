@@ -10,7 +10,7 @@
     edition      = "2024"
     name         = "super-seq-macro"
     rust-version = "1.88"
-    version      = "0.5.0-alpha.1"
+    version      = "0.6.0-alpha.1"
 
 [dependencies]
     proc-macro2             = "1.0.95"

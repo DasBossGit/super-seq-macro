@@ -354,3 +354,118 @@ fn teststestrscd12bd54324b48268c8744bff373c79b() {
         }
     }
 }
+#[test]
+#[allow(unused)]
+fn teststestrs367bc16b65d848ef8dc22cefaba44287() {
+    seq! {
+        (I, N) in expr[Foo { bar: 0, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate() {
+            let foo = N;
+            let index = I;
+        }
+    }
+
+    seq! {
+        (I, N) in expr[Foo { bar: 0, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate(-20) {
+            let foo = N;
+            let index = I; // Will start from -20 and increment for each element
+        }
+    }
+
+    seq! {
+        (I, N) in expr[Foo { bar: 0, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate(20) {
+            let foo = N;
+            let index = I; // Will start from 20 and increment for each element
+        }
+    }
+
+    seq! {
+        (I, N) in expr[Foo { bar: 0, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate((-20).rev()) {
+            let foo = N;
+            let index = I; // Will start from 20 and decrement for each element
+        }
+    }
+    seq! {
+        (I, N) in expr[Foo { bar: 0, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate((20).rev()) {
+            let foo = N;
+            let index = I; // Will start from 20 and decrement for each element
+        }
+    }
+
+    seq! {
+        (I, N) in expr[Foo { bar: 0, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate((20).interleave(5)) {
+            let foo = N;
+            let index = I; // Will start from 20 and interleave with a step of 5 for each element [20, 25, 30, ...]
+        }
+    }
+
+    seq! {
+        (I, N) in expr[Foo { bar: 1, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate((-20).interleave(5).rev() /* or .rev().interleave(..) */) {
+            let foo = N;
+            let index = I; // Will start from -20 and interleave with a step of 5, then reversed for each element [-20, -15, -10, ...]
+        }
+    }
+
+    seq! {
+        N in expr[Foo { bar: 1, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate((-20).interleave(5).rev() /* or .rev().interleave(..) */) {
+            let (index, foo) = N;
+        }
+    }
+
+    seq! {
+        N in expr[Foo { bar: ~[N]-10, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate((-20).interleave(5).rev() /* or .rev().interleave(..) */) {
+            let (index, foo) = N;
+        }
+    }
+    {
+        #[derive(Debug, PartialEq, Eq)]
+        struct Bar {
+            bar: i32,
+        }
+
+        seq! {
+            N in expr[Bar { bar: ~[N] }, Bar { bar: ~[N-2] }].enumerate((-20).interleave(5).rev()).filter(|(index, bar)| index != bar.bar) {
+                let (index, bar) = N; // Only `Bar { bar: -27 }`
+            }
+        }
+
+        seq! {
+            N in expr(Bar { bar: ~[N] }).repeat(3).enumerate((-20).interleave(5).rev()) {
+                let (index, bar) = N;
+                match index {
+                    -20 => {
+                        assert!(bar == Bar { bar: 0 });
+                    }
+                    -25 => {
+                        assert!(bar == Bar { bar: 1 });
+                    }
+                    -30 => {
+                        assert!(bar == Bar { bar: 2 });
+                    }
+                    _ => {
+                        assert!(false, "Unexpected index: {}", index);
+                    }
+                };
+            }
+        }
+
+        seq! {
+            N in expr(Bar { bar: ~[N]-1 }).enumerate((-20).interleave(5).rev()).repeat(3) {
+                let (index, bar) = N;
+                match index {
+                    -20 => {
+                        assert!(bar == Bar { bar: -21 });
+                    }
+                    -25 => {
+                        assert!(bar == Bar { bar: -26 });
+                    }
+                    -30 => {
+                        assert!(bar == Bar { bar: -31 });
+                    }
+                    _ => {
+                        assert!(false, "Unexpected index: {}", index);
+                    }
+                };
+            }
+        }
+    }
+}

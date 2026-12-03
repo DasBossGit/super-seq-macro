@@ -97,6 +97,108 @@
 //!   that part is taken verbatim and not repeated.
 //!   Markers such as`#(`...`)*` within that segment are ignored
 //!   (this can be useful for nesting `seq!` invocations.)
+//!
+//! - The source may be followed by a method chain that runs in rhai, for every
+//!   mode (rhai, `enum[..]`, `expr[..]`, and `expr(<single expr>)`):
+//!   - `.enumerate(..)` enumerates the values. Bind index and value as `(I, N)`,
+//!     or bind a single ident to get the `(index, value)` tuple. `(I, N)`
+//!     without it behaves like `.enumerate()`.
+//!   - `.repeat(n)` repeats the whole list (`A, B, A, B`), `.rev()` reverses it.
+//!   - Any other rhai array method (`filter`, `map`, `retain`, `sort`, ..)
+//!     works too. Closures see `expr`/`enum` values as rhai data (struct
+//!     literals as maps, arrays/tuples as arrays, literals as numbers/strings,
+//!     paths as strings); enumerated elements are `(index, value)` pairs, which
+//!     `|(i, x)| ..` destructures. The emitted code keeps the original tokens.
+//!
+//!   | `.enumerate(..)` argument     | indices                 |
+//!   |-------------------------------|-------------------------|
+//!   | *(empty)*                     | `0, 1, 2, ..`           |
+//!   | `-20`                         | `-20, -19, -18, ..`     |
+//!   | `(20).rev()`                  | `20, 19, 18, ..`        |
+//!   | `(20).interleave(5)`          | `20, 25, 30, ..`        |
+//!   | `(-20).interleave(5).rev()`   | `-20, -25, -30, ..`     |
+//!
+//!   `step` is an alias of `interleave`; `-20.rev()` reads as `(-20).rev()`.
+//!   Indices are unsuffixed literals unless a suffix (`20i64`, `.step(5i64)`) or
+//!   an annotation (`(I: i64, N)`) names the type; all named types must agree and
+//!   every index is range-checked.
+//!
+//!   Indices are positional: an element gets the index of its position when it
+//!   is *frozen* — at `.repeat(n)`, before any other rhai method, or at the end.
+//!   Frozen elements keep their index (`filter` survivors, `repeat` copies); a
+//!   later `.enumerate(..)` re-indexes them by position.
+//!
+//! ```
+//! use super_seq_macro::seq;
+//!
+//! #[derive(Debug, PartialEq)]
+//! struct Foo {
+//!     bar: u8,
+//! }
+//!
+//! seq!((I, N) in expr[Foo { bar: 0 }, Foo { bar: 1 }].enumerate((20).interleave(5)) {
+//!     #( const FOO_~I: (i32, Foo) = (I, N); )*
+//! });
+//!
+//! assert_eq!(FOO_20, (20, Foo { bar: 0 }));
+//! assert_eq!(FOO_25, (25, Foo { bar: 1 }));
+//! ```
+//!
+//! - Index markers inside `expr`/`enum` values and in the block: `~I` for a
+//!   `(I, N)` binding, `~[N]` for a single binding `N`, and `~[<rhai expr>]`
+//!   (e.g. `~[N + 20]`, nested markers allowed) for both. A value's marker is
+//!   resolved when the element is frozen. An identifier in front pastes:
+//!   `enum[Var~I]` → `Var0`, `S~[N + 1]` → `S1`. Not available inside rhai code.
+//!
+//! ```
+//! use super_seq_macro::seq;
+//!
+//! struct Foo {
+//!     bar: i32,
+//! }
+//!
+//! seq!(N in expr[Foo { bar: ~[N] }, Foo { bar: ~[N] + 2 }]
+//!     .enumerate((-20).step(5).rev())
+//!     .filter(|(index, foo)| index != foo.bar)
+//! {
+//!     let (index, foo) = N; // only the second element survives
+//!     assert_eq!((index, foo.bar), (-25, -23));
+//! });
+//!
+//! seq!(N in expr(Foo { bar: ~[N - 1] }).enumerate((-20).step(5).rev()).repeat(3) {
+//!     let (index, foo) = N; // -20/-21, -25/-26, -30/-31
+//!     assert_eq!(foo.bar, index - 1);
+//! });
+//! ```
+//!
+//! - Formats: `~[target : fmt]` and `~[rules : target : fmt]`.
+//!   - `target`: the index variable, an expression, a bound variable (block;
+//!     for `(I, N)`, `N` is the value) or `@X`, the value of `X` (block; for a
+//!     single binding `~[N]` is the index, `~[@N]` its value).
+//!   - `fmt`: `[[fill]align][#][0][width][.precision][type]` as in `std::fmt`,
+//!     with `type` one of `x X o b` or a case conversion: `snake`,
+//!     `upper_snake`, `pascal`, `camel`, `lower`, `upper` (applied per
+//!     identifier, so `Foo::BarBaz` → `foo::bar_baz`). Negative numbers in
+//!     `x o b` are written as sign and magnitude (`-0x1f`), not two's complement.
+//!   - `rules`: `<from> => <to>, ..` text replacements on the result, e.g.
+//!     `~[- => n : I : 03]` turns -7 into `n07`.
+//!   - Pasted (`Var~[I: 03]` → `Var007`): a `.` becomes `_` unless a rule
+//!     handles it; a remaining `-` is an error.
+//!   - Standalone: a number literal (integers keep the index type's suffix),
+//!     else an identifier, else any Rust expression (`~[I: #x]` → `0x1f`,
+//!     `~[@N: snake]` → `foo_bar`).
+//!
+//! ```
+//! use super_seq_macro::seq;
+//!
+//! seq!((I, N) in enum[FooBar, HttpServer].enumerate(7) {
+//!     // `~["_"]` pastes a literal `_` between two markers
+//!     #( fn get_~[N: snake]~["_"]~[I: 03]() -> u32 { ~[I: #x] } )*
+//! });
+//!
+//! assert_eq!(get_foo_bar_007(), 0x7);
+//! assert_eq!(get_http_server_008(), 0x8);
+//! ```
 
 #![doc(html_root_url = "https://docs.rs/seq-macro/0.3.5")]
 #![allow(
@@ -110,8 +212,10 @@
     clippy::wildcard_imports
 )]
 
+mod pipeline;
+
 use ::proc_macro2::TokenStream;
-use ::super_seq_macro_types::{SciptType, SeqInput, expand_repetitions, repeat, rewrite_script};
+use ::super_seq_macro_types::{SeqInput, build_frames, expand_repetitions, plan_script, repeat};
 use ::syn::spanned::Spanned;
 use ::syn::{Error, Result, parse_macro_input};
 
@@ -125,546 +229,55 @@ pub fn seq(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
 
 fn seq_impl(
     SeqInput {
-        ident,
+        binding,
         script,
         block,
     }: SeqInput,
 ) -> Result<TokenStream> {
-    // Run script
     let script_span = script.span();
-    let script = rewrite_script(script);
 
-    if let SciptType::Rhai(script) = script {
-        let mut engine = rhai::Engine::new();
+    // `<source> .method(..)*`: the chain runs in rhai (see `pipeline`); a bare
+    // `expr[..]`/`enum[..]` list skips rhai entirely.
+    let plan = plan_script(&binding, script)?;
+    let eval = pipeline::Evaluator::default();
+    let items = pipeline::run(&binding, plan, script_span, &eval)?;
 
-        fn rhai_collect<T: IntoIterator<Item: Into<rhai::Dynamic>>>(inp: T) -> rhai::Array {
-            inp.into_iter().map(|x| x.into()).collect()
-        }
-        engine.register_fn("collect", rhai_collect::<std::ops::Range<i64>>);
-        engine.register_fn("collect", rhai_collect::<std::ops::RangeInclusive<i64>>);
-
-        let output: rhai::Dynamic = engine
-            .eval(&script)
-            .map_err(|e| Error::new(script_span, e.to_string()))?;
-
-        // See if output is a range of int
-        let list: Vec<_> = if let Some(mut r) = output.clone().try_cast::<std::ops::Range<i64>>() {
-            if r.start > r.end {
-                r = r.end + 1..r.start + 1; // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::RangeInclusive<i64>>() {
-            if r.start() > r.end() {
-                r = *r.end()..=*r.start(); // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::Range<i32>>() {
-            if r.start > r.end {
-                r = r.end + 1..r.start + 1; // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::RangeInclusive<i32>>() {
-            if r.start() > r.end() {
-                r = *r.end()..=*r.start(); // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::Range<i16>>() {
-            if r.start > r.end {
-                r = r.end + 1..r.start + 1; // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::RangeInclusive<i16>>() {
-            if r.start() > r.end() {
-                r = *r.end()..=*r.start(); // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::Range<i8>>() {
-            if r.start > r.end {
-                r = r.end + 1..r.start + 1; // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::RangeInclusive<i8>>() {
-            if r.start() > r.end() {
-                r = *r.end()..=*r.start(); // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::Range<u64>>() {
-            if r.start > r.end {
-                r = r.end + 1..r.start + 1; // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::RangeInclusive<u64>>() {
-            if r.start() > r.end() {
-                r = *r.end()..=*r.start(); // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::Range<u32>>() {
-            if r.start > r.end {
-                r = r.end + 1..r.start + 1; // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::RangeInclusive<u32>>() {
-            if r.start() > r.end() {
-                r = *r.end()..=*r.start(); // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::Range<u16>>() {
-            if r.start > r.end {
-                r = r.end + 1..r.start + 1; // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::RangeInclusive<u16>>() {
-            if r.start() > r.end() {
-                r = *r.end()..=*r.start(); // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::Range<u8>>() {
-            if r.start > r.end {
-                r = r.end + 1..r.start + 1; // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(mut r) = output.clone().try_cast::<std::ops::RangeInclusive<u8>>() {
-            if r.start() > r.end() {
-                r = *r.end()..=*r.start(); // Reverse the range
-            }
-            r.map(|x| x.to_string()).collect()
-        } else if let Some(a) = output.clone().try_cast::<Vec<rhai::Dynamic>>() {
-            a.into_iter().map(|d| d.to_string()).collect()
-        } else {
-            return Err(Error::new(script_span, "Bad expression type"));
-        };
-        let mut found_repetition = false;
-        let expanded = expand_repetitions(&ident, &list, block.clone(), &mut found_repetition);
-        if found_repetition {
-            Ok(expanded)
-        } else {
-            // If no `#(...)*`, repeat the entire body.
-            Ok(repeat(&ident, &list, &block))
-        }
-    } else if let SciptType::Enum(list) = script {
-        let str_list = &list.into_iter().map(|v| v.to_string()).collect::<Vec<_>>();
-
-        let mut found_repetition = false;
-        let expanded = expand_repetitions(
-            &ident,
-            str_list.as_slice(),
-            block.clone(),
-            &mut found_repetition,
-        );
-        if found_repetition {
-            Ok(expanded)
-        } else {
-            // If no `#(...)*`, repeat the entire body.
-            Ok(repeat(&ident, str_list.as_slice(), &block))
-        }
-    } else if let SciptType::Expr(values) = script {
-        let str_list = &values
-            .into_iter()
-            .map(|v| v.to_string())
-            .collect::<Vec<_>>();
-
-        let mut found_repetition = false;
-        let expanded = expand_repetitions(
-            &ident,
-            str_list.as_slice(),
-            block.clone(),
-            &mut found_repetition,
-        );
-        if found_repetition {
-            Ok(expanded)
-        } else {
-            // If no `#(...)*`, repeat the entire body.
-            Ok(repeat(&ident, str_list.as_slice(), &block))
-        }
+    let frames = build_frames(&binding, items)?;
+    let mut found_repetition = false;
+    let expanded = expand_repetitions(&frames, block.clone(), &mut found_repetition, &eval)?;
+    if found_repetition {
+        Ok(expanded)
     } else {
-        unreachable!();
+        // If no `#(...)*`, repeat the entire body.
+        repeat(&frames, &block, &eval)
     }
 }
-/*
-#[derive(Debug, Clone)]
-enum SciptType {
-    Rhai(String),
-    Enum(Vec<TokenTree>),
-}
-impl PartialEq for SciptType {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Rhai(s1), Self::Rhai(s2)) => s1 == s2,
-            (Self::Enum(t1), Self::Enum(t2)) => {
-                t1.len() == t2.len()
-                    && t1.iter().zip(t2.iter()).all(|(a, b)| match (a, b) {
-                        (TokenTree::Group(group_a), TokenTree::Group(group_b)) => {
-                            group_a.delimiter() == group_b.delimiter()
-                                && group_a.span().source_text() == group_b.span().source_text()
-                        }
-                        (TokenTree::Ident(ident_a), TokenTree::Ident(ident_b)) => {
-                            ident_a == ident_b
-                        }
-                        (TokenTree::Punct(punct_a), TokenTree::Punct(punct_b)) => {
-                            punct_a.as_char() == punct_b.as_char()
-                                && punct_a.spacing() == punct_b.spacing()
-                        }
-                        (TokenTree::Literal(literal_a), TokenTree::Literal(literal_b)) => {
-                            literal_a.to_string() == literal_b.to_string()
-                        }
-                        _ => false,
-                    })
-            }
-            _ => false,
-        }
-    }
-}
-impl ToString for SciptType {
-    fn to_string(&self) -> String {
-        match self {
-            Self::Rhai(s) => s.clone(),
-            Self::Enum(t) => t
-                .iter()
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(" "),
-        }
-    }
-}
-
-impl SciptType {
-    fn is_rhai(&self) -> bool {
-        matches!(self, SciptType::Rhai(_))
-    }
-    fn push(&mut self, c: char) {
-        match self {
-            Self::Rhai(str) => str.push(c),
-            Self::Enum(token_trees) => {
-                let ts: TokenStream = c.to_string().parse().unwrap();
-                token_trees.extend(ts.into_iter());
-            }
-        }
-    }
-    fn push_str<A: AsRef<str>>(&mut self, s: A) {
-        match self {
-            Self::Rhai(str) => str.push_str(s.as_ref()),
-            Self::Enum(token_trees) => {
-                let ts: TokenStream = s.as_ref().parse().unwrap();
-                token_trees.extend(ts.into_iter());
-            }
-        }
-    }
-    fn push_self(&mut self, other: &Self) {
-        match (self, other) {
-            (Self::Rhai(s1), Self::Rhai(s2)) => s1.push_str(s2),
-            (Self::Enum(t1), Self::Enum(t2)) => t1.extend(t2.iter().cloned()),
-            (Self::Rhai(se), Self::Enum(token_trees)) => {
-                let mut s = String::new();
-                for tt in token_trees {
-                    s.push_str(&tt.to_string());
-                    s.push(' ');
-                }
-                se.push_str(&s);
-            }
-            (Self::Enum(token_trees), Self::Rhai(se)) => {
-                let ts: TokenStream = se.parse().unwrap();
-                token_trees.extend(ts.into_iter());
-            }
-        }
-    }
-}
-
-fn rewrite_script(script: TokenStream) -> SciptType {
-    fn and_str(tokens: &[TokenTree]) -> Option<String> {
-        assert!(tokens.len() == 3);
-        match &tokens[0] {
-            TokenTree::Punct(punct) if punct.as_char() == '&' => {}
-            _ => return None,
-        }
-        match &tokens[2] {
-            TokenTree::Punct(punct) if punct.as_char() == '&' => {}
-            _ => return None,
-        }
-        match &tokens[1] {
-            TokenTree::Literal(lit) => {
-                let content = lit.to_string();
-                let mut chars = content.chars();
-                match chars.next() {
-                    Some('"') => {}
-                    _ => return None,
-                }
-                match chars.next_back() {
-                    Some('"') => {}
-                    _ => return None,
-                }
-                Some(format!("`{}`", chars.as_str()))
-            }
-            _ => None,
-        }
-    }
-
-    // Look for `&"..."&`.
-    let tokens = Vec::from_iter(script);
-
-    if let Some((pos, _)) = tokens
-        .get(0..=1)
-        .map(|t| {
-            t.iter().enumerate().find(|(_, tt)| {
-                if let TokenTree::Ident(i) = tt {
-                    i == "enum"
-                } else {
-                    false
-                }
-            })
-        })
-        .flatten()
-    {
-        // This is expected to be only one TokenTree::Group after the "enum" ident.
-        let variants = tokens.into_iter().skip(pos + 1).collect::<Vec<_>>();
-
-        if variants.len() == 1 {
-            if let TokenTree::Group(group) = variants.into_iter().next().unwrap() {
-                let enum_variants = group.stream().into_iter().filter(
-                |tt| !matches!(tt, TokenTree::Punct(p) if p.as_char() == ',' || p.as_char() == ';'),
-            ).collect::<Vec<_>>();
-                return SciptType::Enum(enum_variants);
-            }
-        }
-        panic!("Bad enum syntax");
-    }
-
-    let mut output: SciptType = SciptType::Rhai(String::new());
-    let mut i = 0;
-    while i < tokens.len() {
-        if let TokenTree::Group(group) = &tokens[i] {
-            match group.delimiter() {
-                Delimiter::Parenthesis => {
-                    output.push('(');
-                }
-                Delimiter::Brace => {
-                    output.push('{');
-                }
-                Delimiter::Bracket => {
-                    output.push('[');
-                }
-                Delimiter::None => {}
-            }
-            output.push(' ');
-            output.push_self(&rewrite_script(group.stream()));
-            match group.delimiter() {
-                Delimiter::Parenthesis => {
-                    output.push(')');
-                }
-                Delimiter::Brace => {
-                    output.push('}');
-                }
-                Delimiter::Bracket => {
-                    output.push(']');
-                }
-                Delimiter::None => {}
-            }
-            output.push(' ');
-            i += 1;
-            continue;
-        }
-        if i + 3 <= tokens.len() {
-            if let Some(backtick_str) = and_str(&tokens[i..i + 3]) {
-                output.push_str(&backtick_str);
-                output.push(' ');
-                i += 3;
-                continue;
-            }
-        }
-
-        match &tokens[i] {
-            TokenTree::Group(_) => {
-                unreachable!();
-            }
-            TokenTree::Ident(i) => {
-                output.push_str(&i.to_string());
-                output.push(' ');
-            }
-            TokenTree::Punct(p) => {
-                output.push_str(&p.to_string());
-                match p.spacing() {
-                    Spacing::Alone => {
-                        output.push(' ');
-                    }
-                    Spacing::Joint => {}
-                }
-            }
-            TokenTree::Literal(l) => {
-                output.push_str(&l.to_string());
-                output.push(' ');
-            }
-        }
-        i += 1;
-    }
-    output
-}
-
-fn repeat(var: &Ident, list: &[String], body: &TokenStream) -> TokenStream {
-    let mut repeated = TokenStream::new();
-    for value in list {
-        repeated.extend(substitute_value(var, value, body.clone()));
-    }
-    repeated
-}
-
-fn substitute_value(var: &Ident, value: &str, body: TokenStream) -> TokenStream {
-    let mut tokens = Vec::from_iter(body);
-
-    let mut i = 0;
-    while i < tokens.len() {
-        // Substitute our variable by itself, e.g. `N`.
-        let replace = match &tokens[i] {
-            TokenTree::Ident(ident) => ident.to_string() == var.to_string(),
-            _ => false,
-        };
-        if replace {
-            let original_span = tokens[i].span();
-
-            let new_tokens = value.parse::<TokenStream>().unwrap();
-
-            tokens.splice(
-                i..i + 1,
-                new_tokens.into_iter().map(|mut t| {
-                    t.set_span(original_span);
-                    t
-                }),
-            );
-
-            continue;
-        }
-
-        // Substitute our variable concatenated onto some prefix, `Prefix~N`.
-        if i + 3 <= tokens.len() {
-            let prefix = match &tokens[i..i + 3] {
-                [first, TokenTree::Punct(tilde), TokenTree::Ident(ident)]
-                    if tilde.as_char() == '~' && ident.to_string() == var.to_string() =>
-                {
-                    match first {
-                        TokenTree::Ident(ident) => Some(ident.clone()),
-                        TokenTree::Group(group) => {
-                            let mut iter = group.stream().into_iter().fuse();
-                            match (iter.next(), iter.next()) {
-                                (Some(TokenTree::Ident(ident)), None) => Some(ident),
-                                _ => None,
-                            }
-                        }
-                        _ => None,
-                    }
-                }
-                _ => None,
-            };
-            if let Some(prefix) = prefix {
-                let concat = format!("{}{}", prefix, value);
-                let ident = Ident::new(&concat, prefix.span());
-                tokens.splice(i..i + 3, iter::once(TokenTree::Ident(ident)));
-                i += 1;
-                continue;
-            }
-        }
-
-        // Recursively substitute content nested in a group.
-        if let TokenTree::Group(group) = &mut tokens[i] {
-            let original_span = group.span();
-            let content = substitute_value(var, value, group.stream());
-            *group = Group::new(group.delimiter(), content);
-            group.set_span(original_span);
-        }
-
-        i += 1;
-    }
-
-    TokenStream::from_iter(tokens)
-}
-
-fn enter_repetition(tokens: &[TokenTree]) -> Option<TokenStream> {
-    assert!(tokens.len() == 3);
-    match &tokens[0] {
-        TokenTree::Punct(punct) if punct.as_char() == '#' => {}
-        _ => return None,
-    }
-    match &tokens[2] {
-        TokenTree::Punct(punct) if punct.as_char() == '*' => {}
-        _ => return None,
-    }
-    match &tokens[1] {
-        TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
-            Some(group.stream())
-        }
-        _ => None,
-    }
-}
-
-fn enter_single(tokens: &[TokenTree]) -> Option<TokenStream> {
-    assert!(tokens.len() == 3);
-    match &tokens[0] {
-        TokenTree::Punct(punct) if punct.as_char() == '#' => {}
-        _ => return None,
-    }
-    match &tokens[2] {
-        TokenTree::Punct(punct) if punct.as_char() == '#' => {}
-        _ => return None,
-    }
-    match &tokens[1] {
-        TokenTree::Group(group) if group.delimiter() == Delimiter::Parenthesis => {
-            Some(group.stream())
-        }
-        _ => None,
-    }
-}
-
-fn expand_repetitions(
-    var: &Ident,
-    range: &[String],
-    body: TokenStream,
-    found_repetition: &mut bool,
-) -> TokenStream {
-    let mut tokens = Vec::from_iter(body);
-
-    // Look for `#(...)*` or `#(...)#`.
-    let mut i = 0;
-    while i < tokens.len() {
-        if let TokenTree::Group(group) = &mut tokens[i] {
-            let content = expand_repetitions(var, range, group.stream(), found_repetition);
-            let original_span = group.span();
-            *group = Group::new(group.delimiter(), content);
-            group.set_span(original_span);
-            i += 1;
-            continue;
-        }
-        if i + 3 > tokens.len() {
-            i += 1;
-            continue;
-        }
-        if let Some(template) = enter_repetition(&tokens[i..i + 3]) {
-            *found_repetition = true;
-            let mut repeated = Vec::new();
-            for value in range {
-                repeated.extend(substitute_value(var, &value, template.clone()));
-            }
-            let repeated_len = repeated.len();
-            tokens.splice(i..i + 3, repeated);
-            i += repeated_len;
-            continue;
-        }
-        if let Some(template) = enter_single(&tokens[i..i + 3]) {
-            tokens.splice(i..i + 3, template);
-            *found_repetition = true;
-            i += 1;
-            continue;
-        }
-        // Normal token
-        i += 1;
-        continue;
-    }
-
-    TokenStream::from_iter(tokens)
-}
-
- */
 
 #[cfg(test)]
 mod test {
-    use crate::{SciptType, rewrite_script, seq_impl};
+    use crate::seq_impl;
+    use proc_macro2::TokenStream;
     use quote::quote;
+    use super_seq_macro_types::{SciptType, SeqInput, rewrite_script};
+
+    fn expand(inp: TokenStream) -> String {
+        seq_impl(syn::parse2(inp).unwrap()).unwrap().to_string()
+    }
+
+    /// For inputs with `#(..)*` / `#(..)#`, which `quote!` would interpret itself.
+    fn ts(src: &str) -> TokenStream {
+        src.parse().unwrap()
+    }
+
+    /// `true` if parsing or expansion fails.
+    fn fails(inp: TokenStream) -> bool {
+        syn::parse2::<SeqInput>(inp).map_or(true, |input| seq_impl(input).is_err())
+    }
+
+    /// Indices produced by `.enumerate(#args)` over three elements.
+    fn indices(args: TokenStream) -> String {
+        expand(quote! { (I, N) in enum[A, B, C].enumerate(#args) { I, } })
+    }
 
     #[test]
     fn test_string_rewrite() {
@@ -802,5 +415,393 @@ mod test {
             result.to_string(),
             "println (\"{}\" , 0) ; println (\"{}\" , - 1) ; println (\"{}\" , - 2) ;"
         ); */
+    }
+
+    #[test]
+    fn enumerate_expr_pair() {
+        assert_eq!(
+            expand(quote! {
+                (I, N) in expr[Foo { bar: 0, baz: ["a", "b"] }, Foo { bar: 1, baz: ["c", "d"]}].enumerate() {
+                    let foo = N;
+                    let index = I;
+                }
+            }),
+            quote! {
+                let foo = Foo { bar: 0, baz: ["a", "b"] }; let index = 0;
+                let foo = Foo { bar: 1, baz: ["c", "d"] }; let index = 1;
+            }
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn enumerate_modifiers() {
+        assert_eq!(indices(quote!()), quote!(0, 1, 2,).to_string());
+        assert_eq!(indices(quote!(-20)), quote!(-20, -19, -18,).to_string());
+        assert_eq!(indices(quote!(20)), quote!(20, 21, 22,).to_string());
+        assert_eq!(indices(quote!((20).rev())), quote!(20, 19, 18,).to_string());
+        assert_eq!(
+            indices(quote!((-20).rev())),
+            quote!(-20, -21, -22,).to_string()
+        );
+        assert_eq!(
+            indices(quote!((20).interleave(5))),
+            quote!(20, 25, 30,).to_string()
+        );
+        let rev_step = quote!(-20, -25, -30,).to_string();
+        assert_eq!(indices(quote!((-20).interleave(5).rev())), rev_step);
+        assert_eq!(indices(quote!((-20).rev().interleave(5))), rev_step);
+        assert_eq!(indices(quote!(-20.step(5).rev())), rev_step);
+        assert_eq!(indices(quote!(((-20).rev()).step(5))), rev_step);
+        assert_eq!(
+            indices(quote!((0).step(-5))),
+            quote!(0, -5, -10,).to_string()
+        );
+        assert_eq!(
+            indices(quote!((0).rev().rev())),
+            quote!(0, 1, 2,).to_string()
+        );
+    }
+
+    #[test]
+    fn enumerate_typed() {
+        assert_eq!(
+            indices(quote!(20i64)),
+            quote!(20i64, 21i64, 22i64,).to_string()
+        );
+        assert_eq!(
+            indices(quote!((-1).step(2i8))),
+            quote!(-1i8, 1i8, 3i8,).to_string()
+        );
+        assert_eq!(
+            expand(quote! { (I: u8, N) in enum[A, B] { I, } }),
+            quote!(0u8, 1u8,).to_string()
+        );
+        assert_eq!(
+            expand(quote! { (I: i64, N) in enum[A, B].enumerate(-3i64) { I, } }),
+            quote!(-3i64, -2i64,).to_string()
+        );
+    }
+
+    #[test]
+    fn enumerate_single_tuple() {
+        assert_eq!(
+            expand(quote! { X in enum[A, B].enumerate(5) { X, } }),
+            quote!((5, A), (6, B),).to_string()
+        );
+    }
+
+    #[test]
+    fn enumerate_pair_implicit() {
+        assert_eq!(
+            expand(quote! { (I, N) in enum[A, B] { (I, N), } }),
+            quote!((0, A), (1, B),).to_string()
+        );
+    }
+
+    #[test]
+    fn enumerate_rhai() {
+        assert_eq!(
+            expand(quote! { (I, N) in (0..3).enumerate(10) { [I, N], } }),
+            quote!([10, 0], [11, 1], [12, 2],).to_string()
+        );
+        assert_eq!(
+            expand(quote! { N in 0..2 { N, } }),
+            quote!(0, 1,).to_string()
+        );
+    }
+
+    #[test]
+    fn enumerate_paste() {
+        assert_eq!(
+            expand(ts(
+                "(I, N) in enum[A, B].enumerate(3) { #( struct S~I; struct N~I; struct S~N~I; )* }"
+            )),
+            quote! { struct S3; struct A3; struct SA3; struct S4; struct B4; struct SB4; }
+                .to_string()
+        );
+    }
+
+    #[test]
+    fn verbatim_segment_untouched() {
+        assert_eq!(
+            expand(ts("N in enum[A, B] { #( x(#( N )*) )# #( N, )* }")),
+            ts("x(#( N )*) A, B,").to_string()
+        );
+    }
+
+    #[test]
+    fn enumerate_errors() {
+        // out of range for the annotated / suffixed type
+        assert!(fails(quote! { (I: u8, N) in enum[A].enumerate(-1) { I } }));
+        assert!(fails(
+            quote! { (I, N) in enum[A, B].enumerate(255u8) { I } }
+        ));
+        // conflicting types
+        assert!(fails(
+            quote! { (I, N) in enum[A].enumerate(1i32.step(2i64)) { I } }
+        ));
+        assert!(fails(
+            quote! { (I: i64, N) in enum[A].enumerate(1i32) { I } }
+        ));
+        // bad modifiers
+        assert!(fails(
+            quote! { (I, N) in enum[A].enumerate((0).step(0)) { I } }
+        ));
+        assert!(fails(
+            quote! { (I, N) in enum[A].enumerate((0).step(1).step(2)) { I } }
+        ));
+        assert!(fails(
+            quote! { (I, N) in enum[A].enumerate((0).foo()) { I } }
+        ));
+        assert!(fails(quote! { (I, N) in enum[A].enumerate(1.5) { I } }));
+        assert!(fails(quote! { (I: f32, N) in enum[A] { I } }));
+        assert!(fails(quote! { (N, N) in enum[A] { N } }));
+        // pasting
+        assert!(fails(
+            quote! { (I, N) in enum[A].enumerate(-1) { struct S~I; } }
+        ));
+        assert!(fails(quote! { X in enum[A].enumerate() { struct S~X; } }));
+    }
+
+    #[test]
+    fn markers_in_values() {
+        // single binding, explicit enumerate: own index per element
+        assert_eq!(
+            expand(quote! {
+                N in expr[Foo { bar: ~[N], baz: ["a", "b"] }, Foo { bar: ~[N], baz: ["c", "d"]}]
+                    .enumerate((-20).interleave(5).rev())
+                {
+                    let (index, foo) = N;
+                }
+            }),
+            quote! {
+                let (index, foo) = (-20, Foo { bar: -20, baz: ["a", "b"] });
+                let (index, foo) = (-25, Foo { bar: -25, baz: ["c", "d"] });
+            }
+            .to_string()
+        );
+        // single binding, implicit enumerate: `N` stays the plain value
+        assert_eq!(
+            expand(quote! { N in expr[Foo { bar: ~[N] }, Foo { bar: ~[N] }] { N, } }),
+            quote!(Foo { bar: 0 }, Foo { bar: 1 },).to_string()
+        );
+        // pair binding: `~I`, typed
+        assert_eq!(
+            expand(quote! { (I: i64, N) in expr[[~I; 2], ~I * 2].enumerate(-3) { N, } }),
+            quote!([-3i64; 2], -2i64 * 2,).to_string()
+        );
+        // enum mode: paste and standalone; separator-less lists still split per token
+        assert_eq!(
+            expand(quote! { (I, N) in enum[Var~I, Other~I].enumerate(3) { N, } }),
+            quote!(Var3, Other4,).to_string()
+        );
+        assert_eq!(
+            expand(quote! { N in enum[A B C] { N, } }),
+            quote!(A, B, C,).to_string()
+        );
+    }
+
+    #[test]
+    fn marker_in_block() {
+        assert_eq!(
+            expand(quote! { N in enum[A, B] { (~[N], N), } }),
+            quote!((0, A), (1, B),).to_string()
+        );
+        assert_eq!(
+            expand(quote! { N in enum[A, B].enumerate(5) { ~[N], } }),
+            quote!(5, 6,).to_string()
+        );
+        assert_eq!(
+            expand(quote! { N in enum[A, B] { struct S~[N]; } }),
+            quote!(
+                struct S0;
+                struct S1;
+            )
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn marker_errors() {
+        // rhai scripts run before indices exist
+        assert!(fails(quote! { (I, N) in [~I, 2] { N } }));
+        assert!(fails(quote! { N in [1, ~[N]] { N } }));
+        // `~[N]` belongs to single bindings
+        assert!(fails(quote! { (I, N) in enum[A] { ~[N] } }));
+        // negative paste inside values
+        assert!(fails(quote! { (I, N) in enum[Var~I].enumerate(-1) { N } }));
+    }
+
+    #[test]
+    fn chain_user_examples() {
+        // filter after enumerate: markers frozen with the enumerate indices
+        assert_eq!(
+            expand(quote! {
+                N in expr[Foo { bar: ~[N] }, Foo { bar: ~[N]+2 }]
+                    .enumerate((-20).interleave(5).rev())
+                    .filter(|(index, foo)| index != foo.bar)
+                {
+                    let (index, foo) = N;
+                }
+            }),
+            quote! { let (index, foo) = (-25, Foo { bar: -25 + 2 }); }.to_string()
+        );
+        // repeat before enumerate: markers see 0, 1, 2
+        assert_eq!(
+            expand(quote! {
+                N in expr(Foo { bar: ~[N] }).repeat(3).enumerate((-20).interleave(5).rev()) { N, }
+            }),
+            quote!(
+                (-20, Foo { bar: 0 }),
+                (-25, Foo { bar: 1 }),
+                (-30, Foo { bar: 2 }),
+            )
+            .to_string()
+        );
+        // repeat after enumerate: the sequence continues
+        assert_eq!(
+            expand(quote! {
+                N in expr(Foo { bar: ~[N-1] }).enumerate((-20).interleave(5).rev()).repeat(3) { N, }
+            }),
+            quote!(
+                (-20, Foo { bar: -21 }),
+                (-25, Foo { bar: -26 }),
+                (-30, Foo { bar: -31 }),
+            )
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn marker_expressions() {
+        assert_eq!(
+            expand(quote! {
+                N in expr(~[N + { if ~[N] % 2 == 0 { 1 } else { 2 } }]).repeat(3) { N, }
+            }),
+            quote!(1, 3, 3,).to_string()
+        );
+        assert_eq!(
+            expand(quote! { (I: i64, N) in enum[A, B] { let _ = ~[I * 10]; struct S~[I + 1]; } }),
+            quote! { let _ = 0i64; struct S1; let _ = 10i64; struct S2; }.to_string()
+        );
+    }
+
+    #[test]
+    fn chain_semantics() {
+        // rhai source, pair binding, filter keeps indices
+        assert_eq!(
+            expand(
+                quote! { (I, N) in (0..10).enumerate().filter(|(i, x)| x % 3 == 0) { (I, N), } }
+            ),
+            quote!((0, 0), (3, 3), (6, 6), (9, 9),).to_string()
+        );
+        // value-level rev is positional
+        assert_eq!(
+            expand(quote! { (I, N) in enum[A, B, C].enumerate().rev() { (I, N), } }),
+            quote!((0, C), (1, B), (2, A),).to_string()
+        );
+        // repeat order and frozen copies
+        assert_eq!(
+            expand(quote! { N in expr[A, B].repeat(2) { N, } }),
+            quote!(A, B, A, B,).to_string()
+        );
+        assert_eq!(
+            expand(
+                quote! { (I, N) in enum[A, B].enumerate(10).filter(|(i, x)| true).repeat(2) { I, } }
+            ),
+            quote!(10, 11, 10, 11,).to_string()
+        );
+        // closures see struct fields
+        assert_eq!(
+            expand(quote! { N in expr[Foo { a: 1 }, Foo { a: 2 }].filter(|f| f.a > 1) { N, } }),
+            quote!(Foo { a: 2 },).to_string()
+        );
+    }
+
+    #[test]
+    fn chain_errors() {
+        assert!(fails(quote! { N in expr(a, b) { N } }));
+        assert!(fails(quote! { N in enum[A].repeat(-1) { N } }));
+        assert!(fails(quote! { N in enum[A].rev(1) { N } }));
+        assert!(fails(quote! { N in enum[A].repeat() { N } }));
+        // rhai cannot read `Foo::new()`
+        assert!(fails(
+            quote! { N in expr[Foo::new()].filter(|f| f.a > 1) { N } }
+        ));
+        // markers are not available inside rhai closures
+        assert!(fails(quote! { N in enum[A].filter(|x| ~[N] > 0) { N } }));
+    }
+
+    #[test]
+    fn formats() {
+        // paste: zero padding, fill, rules, float precision
+        assert_eq!(
+            expand(quote! { (I, N) in enum[A, B].enumerate(7) { struct S~[I: 03]; } }),
+            quote! { struct S007; struct S008; }.to_string()
+        );
+        assert_eq!(
+            expand(quote! { (I, N) in enum[A].enumerate(12) { struct S~[I: _>4]; } }),
+            quote! { struct S__12; }.to_string()
+        );
+        assert_eq!(
+            expand(quote! { (I, N) in enum[A].enumerate(-7) { struct S~[- => n : I : 03]; } }),
+            quote! { struct Sn07; }.to_string()
+        );
+        assert_eq!(
+            expand(quote! { N in enum[A] { struct S~[N + 1.5 : .2]; } }),
+            quote! { struct S1_50; }.to_string()
+        );
+        // value in templates
+        assert_eq!(
+            expand(quote! { (I, N) in enum[Var~[I:02x]].enumerate(10) { N, } }),
+            quote!(Var0a,).to_string()
+        );
+        // standalone: int literals (with the index type), floats, identifiers
+        assert_eq!(
+            expand(ts("(I, N) in enum[A].enumerate(31) { let _ = ~[I: #x]; }")),
+            quote! { let _ = 0x1f; }.to_string()
+        );
+        assert_eq!(
+            expand(ts(
+                "(I: u8, N) in enum[A].enumerate(31) { let _ = ~[I:#X]; }"
+            )),
+            quote! { let _ = 0x1Fu8; }.to_string()
+        );
+        assert_eq!(
+            expand(quote! { N in enum[A, B] { let _ = ~[N * 10 : 03]; } }),
+            quote! { let _ = 000; let _ = 010; }.to_string()
+        );
+        assert_eq!(
+            expand(quote! { N in enum[A] { let _ = ~[N + 1.5 : .2]; } }),
+            quote! { let _ = 1.50; }.to_string()
+        );
+        // case conversion of values
+        assert_eq!(
+            expand(quote! { (I, N) in enum[FooBar, HTTPServer] { fn get_~[N: snake]() {} } }),
+            quote! { fn get_foo_bar() {} fn get_http_server() {} }.to_string()
+        );
+        assert_eq!(
+            expand(quote! { N in enum[FooBar] { let _ = ~[@N: upper_snake]; } }),
+            quote! { let _ = FOO_BAR; }.to_string()
+        );
+        assert_eq!(
+            expand(
+                quote! { (I, N) in enum[foo_bar] { type T = ~[N: pascal]; let _ = ~[N: camel]; } }
+            ),
+            quote! { type T = FooBar; let _ = fooBar; }.to_string()
+        );
+    }
+
+    #[test]
+    fn format_errors() {
+        assert!(fails(quote! { (I, N) in enum[A] { struct S~[I: q]; } }));
+        assert!(fails(quote! { (I, N) in enum[A] { struct S~[I: .2]; } }));
+        assert!(fails(quote! { (I, N) in enum[A] { struct S~[N: x]; } }));
+        assert!(fails(
+            quote! { (I, N) in enum[A].enumerate(-1) { struct S~[I: 03]; } }
+        ));
+        assert!(fails(quote! { N in expr[~[@N]] { N } }));
+        assert!(fails(quote! { N in enum[A] { let _ = ~[a : b : c : d]; } }));
     }
 }
